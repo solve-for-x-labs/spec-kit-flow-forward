@@ -1,0 +1,34 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit and CLI tests
+        run: python -m unittest discover -s tests -v
+      - name: Smoke test bash wrapper
+        if: runner.os != 'Windows'
+        run: |
+          bash scripts/bash/check-links.sh --help >/dev/null
+      - name: Smoke test PowerShell wrapper
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          & "$GITHUB_WORKSPACE\scripts\powershell\check-links.ps1" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

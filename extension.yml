@@ -1,0 +1,55 @@
+schema_version: "1.0"
+
+extension:
+  id: "flow-forward"
+  name: "Spec Flow-Forward"
+  version: "0.1.0"
+  description: "Opt-in flow-forward traceability and immutability checks: verify cross-feature requirement links and lock delivered feature directories without altering core delivery."
+  category: "process"
+  author: "Jihoon Lee"
+  repository: "https://github.com/solve-for-x-labs/spec-kit-flow-forward"
+  license: "MIT"
+  homepage: "https://github.com/solve-for-x-labs/spec-kit-flow-forward"
+
+requires:
+  speckit_version: ">=1.3.0,<2.0.0"
+  tools:
+    - name: "python3"
+      version: ">=3.9"
+      required: true
+    - name: "git"
+      required: false
+
+provides:
+  commands:
+    - name: "speckit.flow-forward.check"
+      file: "commands/check.md"
+      description: "Verify cross-feature requirement links and immutability of locked feature directories"
+    - name: "speckit.flow-forward.lock"
+      file: "commands/lock.md"
+      description: "Record Git tree hashes for delivered feature directories in the immutability lockfile"
+
+  config:
+    - name: "flow-forward-config.yml"
+      template: "config/flow-forward-config.template.yml"
+      description: "Flow-forward cross-feature link and immutability verification settings"
+      required: false
+
+hooks:
+  after_specify:
+    command: "speckit.flow-forward.check"
+    optional: true
+    prompt: "Verify cross-feature requirement references in Related requirements?"
+    description: "Check cross-feature links after drafting or updating a feature specification"
+  after_tasks:
+    command: "speckit.flow-forward.check"
+    optional: true
+    prompt: "Verify cross-feature links and locked feature immutability?"
+    description: "Verify cross-feature traceability and immutability after generating tasks"
+
+tags:
+  - "flow-forward"
+  - "traceability"
+  - "persistence"
+  - "immutability"
+  - "ci"

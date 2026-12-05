@@ -1,0 +1,27 @@
+# Spec Flow-Forward Configuration
+# Deployed to .specify/extensions/flow-forward/flow-forward-config.yml
+# Local overrides can be placed in flow-forward-config.local.yml (gitignored).
+
+# Directory containing feature folders (relative to project root).
+# When unset or default, falls back to .specify/specs if specs/ does not exist.
+specs_dir: "specs"
+
+# Markdown heading names scanned for cross-feature references (matched case-insensitively).
+related_section_headings:
+  - "Related requirements"
+  - "Supersedes"
+  - "Extends"
+
+# Regular expression for requirement identifiers in spec.md files.
+requirement_id_pattern: "(?:FR|NFR|SC|US)-\\d+"
+
+# Optional explicit list of delivered feature directory IDs to verify as immutable
+# even before they are recorded in the lock file.
+immutable_features: []
+
+# Whether references targeting a RETIRED, CANCELLED, or SUPERSEDED requirement
+# fail the check (exit 1) instead of reporting a warning (exit 0).
+fail_on_retired: false
+
+# Path to the Git tree-hash lock file (relative to project root).
+lock_file: ".specify/flow-forward-locks.json"
