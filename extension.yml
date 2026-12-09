@@ -3,7 +3,7 @@ schema_version: "1.0"
 extension:
   id: "flow-forward"
   name: "Spec Flow-Forward"
-  version: "0.1.0"
+  version: "0.2.0"
   description: "Opt-in flow-forward traceability and immutability checks: verify cross-feature requirement links and lock delivered feature directories without altering core delivery."
   category: "process"
   author: "Jihoon Lee"
@@ -28,6 +28,9 @@ provides:
     - name: "speckit.flow-forward.lock"
       file: "commands/lock.md"
       description: "Record Git tree hashes for delivered feature directories in the immutability lockfile"
+    - name: "speckit.flow-forward.report"
+      file: "commands/report.md"
+      description: "Generate a self-contained visual HTML traceability and immutability board for stakeholders"
 
   config:
     - name: "flow-forward-config.yml"

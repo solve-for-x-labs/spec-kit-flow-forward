@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import html as html_lib
 import json
 import os
 import posixpath
@@ -20,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 SCHEMA_VERSION = "1.0"
 TOOL_NAME = "spec-kit-flow-forward"
 
@@ -1708,6 +1709,401 @@ def format_graph_mermaid(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _safe_json_for_script(value: Any) -> str:
+    raw = json.dumps(value, ensure_ascii=False)
+    return (
+        raw.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _render_graph_svg(graph_payload: dict[str, Any]) -> str:
+    nodes: list[str] = list(graph_payload.get("nodes", []))
+    edges: list[dict[str, Any]] = list(graph_payload.get("edges", []))
+    missing = set(graph_payload.get("missing_nodes", []))
+    if not nodes:
+        return (
+            '<div class="empty-graph" data-i18n="emptyGraph">'
+            "기능 간 연결 관계가 아직 없습니다."
+            "</div>"
+        )
+
+    cols = min(4, max(1, len(nodes)))
+    col_w = 240
+    row_h = 104
+    pad_x = 32
+    pad_y = 32
+    rows = (len(nodes) + cols - 1) // cols
+    svg_w = max(540, pad_x * 2 + cols * col_w)
+    svg_h = max(170, pad_y * 2 + rows * row_h)
+
+    pos: dict[str, tuple[int, int]] = {}
+    for idx, node in enumerate(nodes):
+        c = idx % cols
+        r = idx // cols
+        pos[node] = (pad_x + c * col_w, pad_y + r * row_h)
+
+    parts = [
+        f'<svg viewBox="0 0 {svg_w} {svg_h}" role="img" aria-label="Cross-feature traceability graph" class="dep-svg">',
+        "<defs>"
+        '<marker id="arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M 0 1 L 10 5 L 0 9 z" fill="#18986c"/></marker>'
+        '<marker id="arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M 0 1 L 10 5 L 0 9 z" fill="#d92d20"/></marker>'
+        "</defs>",
+    ]
+
+    for edge in edges:
+        src = edge["from"]
+        dst = edge["to"]
+        if src not in pos or dst not in pos:
+            continue
+        sx, sy = pos[src]
+        dx, dy = pos[dst]
+        x1, y1 = sx + 100, sy + 28
+        x2, y2 = dx + 100, dy + 28
+        broken = any(s != STATUS_LINKED for s in edge.get("statuses", []))
+        stroke = "#d92d20" if broken else "#18986c"
+        dash = ' stroke-dasharray="6 4"' if broken else ""
+        marker = "url(#arrow-bad)" if broken else "url(#arrow-ok)"
+        mx, my = (x1 + x2) // 2, (y1 + y2) // 2 - 12
+        req_label = html_lib.escape(", ".join(edge.get("requirements", []))[:28])
+        parts.append(
+            f'<path d="M {x1} {y1} Q {mx} {my} {x2} {y2}" fill="none" stroke="{stroke}" '
+            f'stroke-width="2.2"{dash} marker-end="{marker}" opacity="0.88"/>'
+        )
+        parts.append(
+            f'<text x="{mx}" y="{max(16, my - 4)}" text-anchor="middle" class="edge-lbl">{req_label}</text>'
+        )
+
+    for node in nodes:
+        x, y = pos[node]
+        is_missing = node in missing
+        cls = "node-box missing" if is_missing else "node-box"
+        short = html_lib.escape(node[:24] + ("..." if len(node) > 24 else ""))
+        sub = "MISSING" if is_missing else "FEATURE"
+        parts.append(
+            f'<g transform="translate({x},{y})">'
+            f'<rect width="200" height="56" rx="12" class="{cls}"/>'
+            f'<text x="14" y="24" class="node-title">{short}</text>'
+            f'<text x="14" y="42" class="node-sub">{sub}</text>'
+            "</g>"
+        )
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+def format_check_html(
+    report: dict[str, Any],
+    graph_payload: dict[str, Any],
+    *,
+    lang: str = "ko",
+) -> str:
+    """Render a self-contained bilingual HTML traceability & immutability board."""
+    initial_lang = "en" if lang == "en" else "ko"
+    summary = report["summary"]
+    counts = summary.get("status_counts", {})
+    imm = report.get("immutability", {})
+    imm_map = {r["feature_id"]: r for r in imm.get("results", [])}
+    cycles = graph_payload.get("cycles", [])
+
+    has_warn = (
+        counts.get(STATUS_RETIRED_TARGET, 0) > 0
+        or counts.get(STATUS_DUPLICATE_REFERENCE, 0) > 0
+        or bool(cycles)
+    )
+    level = "fail" if not report.get("ok") else ("warn" if has_warn else "pass")
+    md_summary = format_check_markdown(report)
+
+    feature_cards: list[str] = []
+    for feat in report.get("features", []):
+        fid = feat["id"]
+        lock_info = imm_map.get(fid)
+        if lock_info:
+            st = lock_info["status"]
+            if st == "unchanged":
+                lock_badge = '<span class="pill ok">LOCKED · INTACT</span>'
+            else:
+                lock_badge = f'<span class="pill bad">LOCKED · {html_lib.escape(st.upper())}</span>'
+        else:
+            lock_badge = '<span class="pill neutral">UNLOCKED</span>'
+
+        defined = feat.get("defined_requirements", [])
+        retired = set(feat.get("retired_requirements", []))
+        req_pills = "".join(
+            f'<span class="req-pill{" retired" if r in retired else ""}">{html_lib.escape(r)}</span>'
+            for r in defined
+        ) or '<span class="muted">-</span>'
+
+        refs = feat.get("related_requirements", [])
+        ref_items: list[str] = []
+        for ref in refs:
+            r_status = ref["status"]
+            r_cls = "ok" if r_status == STATUS_LINKED else ("warn" if r_status in (STATUS_RETIRED_TARGET, STATUS_DUPLICATE_REFERENCE) else "bad")
+            loc = f"{ref['source_file']}:{ref['source_line']}"
+            ref_items.append(
+                f'<li><span class="pill {r_cls}">{html_lib.escape(r_status)}</span> '
+                f'<code>{html_lib.escape(ref["reference"])}</code> '
+                f'<span class="muted">({html_lib.escape(loc)})</span></li>'
+            )
+        refs_html = (
+            f'<ul class="ref-list">{"".join(ref_items)}</ul>'
+            if ref_items
+            else '<p class="muted" style="margin:6px 0 0" data-i18n="noRefs">참조 중인 이전 요구사항 없음</p>'
+        )
+
+        lock_detail = ""
+        if lock_info and lock_info["status"] != "unchanged":
+            changed = lock_info.get("committed_changes", []) + lock_info.get("working_tree_changes", [])
+            msg = ", ".join(changed) if changed else (lock_info.get("note") or lock_info["status"])
+            lock_detail = f'<p class="err-box">{html_lib.escape(msg)}</p>'
+
+        feature_cards.append(
+            f'<article class="card">'
+            f'<div class="card-head"><h3>{html_lib.escape(fid)}</h3>{lock_badge}</div>'
+            f'<div class="req-row">{req_pills}</div>'
+            f"{refs_html}{lock_detail}</article>"
+        )
+
+    cards_html = "\n".join(feature_cards) or '<p class="muted" data-i18n="noFeatures">스캔된 기능 폴더가 없습니다.</p>'
+    svg_html = _render_graph_svg(graph_payload)
+    payload_js = _safe_json_for_script(
+        {
+            "initialLang": initial_lang,
+            "level": level,
+            "ok": bool(report.get("ok")),
+            "specsDir": report.get("specs_dir", "specs"),
+            "markdown": md_summary,
+            "cycles": cycles,
+            "counts": counts,
+            "featuresScanned": summary.get("features_scanned", 0),
+            "referencesTotal": summary.get("references_total", 0),
+            "lockedCount": len(imm.get("results", [])),
+        }
+    )
+
+    return f"""<!doctype html>
+<html lang="{initial_lang}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Spec Flow-Forward · Visual Traceability Board</title>
+  <style>
+    :root {{
+      color-scheme: light dark;
+      --bg-l: #f6f8fb; --bg-d: #09111f;
+      --panel-l: #ffffff; --panel-d: #101e34;
+      --sub-l: #edf2f9; --sub-d: #0c1729;
+      --line-l: #d6e0ec; --line-d: #243b59;
+      --text-l: #0f1f36; --text-d: #ecf4ff;
+      --muted-l: #4f647f; --muted-d: #93aac7;
+      --accent-l: #0f62fe; --accent-d: #6cb6ff;
+      --pass-bg-l: #e6f7ef; --pass-bg-d: #0f362b;
+      --pass-fg-l: #0d6847; --pass-fg-d: #7de5b6;
+      --warn-bg-l: #fff6e0; --warn-bg-d: #382a10;
+      --warn-fg-l: #8f5b00; --warn-fg-d: #ffd479;
+      --fail-bg-l: #fdecec; --fail-bg-d: #3e191b;
+      --fail-fg-l: #b42318; --fail-fg-d: #ff9c94;
+      --bg: var(--bg-l); --panel: var(--panel-l); --sub: var(--sub-l);
+      --line: var(--line-l); --text: var(--text-l); --muted: var(--muted-l);
+      --accent: var(--accent-l);
+      --pass-bg: var(--pass-bg-l); --pass-fg: var(--pass-fg-l);
+      --warn-bg: var(--warn-bg-l); --warn-fg: var(--warn-fg-l);
+      --fail-bg: var(--fail-bg-l); --fail-fg: var(--fail-fg-l);
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root {{
+        --bg: var(--bg-d); --panel: var(--panel-d); --sub: var(--sub-d);
+        --line: var(--line-d); --text: var(--text-d); --muted: var(--muted-d);
+        --accent: var(--accent-d);
+        --pass-bg: var(--pass-bg-d); --pass-fg: var(--pass-fg-d);
+        --warn-bg: var(--warn-bg-d); --warn-fg: var(--warn-fg-d);
+        --fail-bg: var(--fail-bg-d); --fail-fg: var(--fail-fg-d);
+      }}
+    }}
+    @supports (color: light-dark(white, black)) {{
+      :root {{
+        --bg: light-dark(var(--bg-l), var(--bg-d));
+        --panel: light-dark(var(--panel-l), var(--panel-d));
+        --sub: light-dark(var(--sub-l), var(--sub-d));
+        --line: light-dark(var(--line-l), var(--line-d));
+        --text: light-dark(var(--text-l), var(--text-d));
+        --muted: light-dark(var(--muted-l), var(--muted-d));
+        --accent: light-dark(var(--accent-l), var(--accent-d));
+        --pass-bg: light-dark(var(--pass-bg-l), var(--pass-bg-d));
+        --pass-fg: light-dark(var(--pass-fg-l), var(--pass-fg-d));
+        --warn-bg: light-dark(var(--warn-bg-l), var(--warn-bg-d));
+        --warn-fg: light-dark(var(--warn-fg-l), var(--warn-fg-d));
+        --fail-bg: light-dark(var(--fail-bg-l), var(--fail-bg-d));
+        --fail-fg: light-dark(var(--fail-fg-l), var(--fail-fg-d));
+      }}
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{ margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }}
+    .shell {{ max-width: 1180px; margin: 0 auto; padding: 26px 20px 64px; }}
+    .topbar {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }}
+    .brand {{ font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); }}
+    .controls {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+    button {{ font: inherit; font-weight: 600; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 10px; padding: 8px 14px; cursor: pointer; }}
+    button.primary {{ background: var(--accent); color: #fff; border-color: transparent; }}
+    button:focus-visible {{ outline: 3px solid var(--accent); outline-offset: 2px; }}
+    .hero {{ background: var(--panel); border: 1px solid var(--line); border-radius: 20px; padding: 24px; box-shadow: 0 10px 30px rgba(0,0,0,.05); }}
+    .hero.pass {{ border-top: 6px solid var(--pass-fg); }}
+    .hero.warn {{ border-top: 6px solid var(--warn-fg); }}
+    .hero.fail {{ border-top: 6px solid var(--fail-fg); }}
+    .badge {{ display: inline-flex; padding: 7px 15px; border-radius: 999px; font-weight: 800; font-size: 13px; }}
+    .badge.pass {{ background: var(--pass-bg); color: var(--pass-fg); }}
+    .badge.warn {{ background: var(--warn-bg); color: var(--warn-fg); }}
+    .badge.fail {{ background: var(--fail-bg); color: var(--fail-fg); }}
+    h1 {{ margin: 10px 0 6px; font-size: clamp(22px, 3vw, 32px); }}
+    h2 {{ margin: 26px 0 10px; font-size: 20px; }}
+    .muted {{ color: var(--muted); }}
+    .stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 16px; }}
+    .stat {{ background: var(--sub); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }}
+    .stat strong {{ display: block; font-size: 24px; line-height: 1.1; }}
+    .stat span {{ font-size: 12px; color: var(--muted); }}
+    .graph-box {{ background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 16px; overflow-x: auto; }}
+    .dep-svg {{ width: 100%; height: auto; display: block; }}
+    .node-box {{ fill: var(--sub); stroke: var(--accent); stroke-width: 1.8; }}
+    .node-box.missing {{ fill: var(--fail-bg); stroke: var(--fail-fg); stroke-dasharray: 5 4; }}
+    .node-title {{ fill: var(--text); font: 700 13px system-ui, sans-serif; }}
+    .node-sub {{ fill: var(--muted); font: 700 10px ui-monospace, monospace; letter-spacing: .08em; }}
+    .edge-lbl {{ fill: var(--muted); font: 600 11px ui-monospace, monospace; }}
+    .empty-graph {{ padding: 24px; text-align: center; color: var(--muted); }}
+    .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }}
+    .card {{ background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }}
+    .card-head {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }}
+    .card-head h3 {{ margin: 0; font-size: 16px; }}
+    .pill {{ font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; display: inline-block; }}
+    .pill.ok {{ background: var(--pass-bg); color: var(--pass-fg); }}
+    .pill.warn {{ background: var(--warn-bg); color: var(--warn-fg); }}
+    .pill.bad {{ background: var(--fail-bg); color: var(--fail-fg); }}
+    .pill.neutral {{ background: var(--sub); color: var(--muted); }}
+    .req-row {{ display: flex; gap: 6px; flex-wrap: wrap; }}
+    .req-pill {{ font: 600 12px ui-monospace, monospace; background: var(--sub); border: 1px solid var(--line); padding: 2px 8px; border-radius: 8px; }}
+    .req-pill.retired {{ text-decoration: line-through; opacity: .65; }}
+    .ref-list {{ list-style: none; padding: 0; margin: 4px 0 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }}
+    .err-box {{ margin: 0; padding: 8px 10px; border-radius: 10px; background: var(--fail-bg); color: var(--fail-fg); font-size: 13px; }}
+    .toast {{ position: fixed; right: 20px; bottom: 20px; background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-weight: 600; font-size: 13px; }}
+    footer {{ margin-top: 32px; text-align: center; font-size: 12px; color: var(--muted); }}
+    @media print {{ .controls, .toast {{ display: none !important; }} }}
+  </style>
+</head>
+<body>
+<main class="shell">
+  <div class="topbar">
+    <div class="brand">Spec Flow-Forward · Visual Traceability Board</div>
+    <div class="controls">
+      <button type="button" id="langBtn">Switch to English</button>
+      <button type="button" id="copyBtn" class="primary" data-i18n="copyBtn">PR · Slack 요약 복사</button>
+      <button type="button" onclick="window.print()" data-i18n="printBtn">PDF 저장 / 인쇄</button>
+    </div>
+  </div>
+
+  <section class="hero {level}">
+    <span class="badge {level}" id="verdictBadge"></span>
+    <h1 data-i18n="title">스펙 이어쓰기(Flow-Forward) 추적성 · 잠금 무결성 보드</h1>
+    <p class="muted" id="subLine"></p>
+    <div class="stats">
+      <div class="stat"><strong>{summary.get("features_scanned", 0)}</strong><span data-i18n="stFeatures">스캔된 기능 폴더</span></div>
+      <div class="stat"><strong>{counts.get(STATUS_LINKED, 0)} / {summary.get("references_total", 0)}</strong><span data-i18n="stLinks">정상 연결된 참조</span></div>
+      <div class="stat"><strong>{counts.get(STATUS_MISSING_SPEC, 0) + counts.get(STATUS_MISSING_REQUIREMENT, 0) + counts.get(STATUS_SELF_REFERENCE, 0)}</strong><span data-i18n="stBroken">깨진 링크 오류</span></div>
+      <div class="stat"><strong>{len(imm.get("results", []))}</strong><span data-i18n="stLocked">잠금 검증 기능</span></div>
+      <div class="stat"><strong>{len(cycles)}</strong><span data-i18n="stCycles">순환 의존성</span></div>
+    </div>
+  </section>
+
+  <h2 data-i18n="graphHead">기능 간 요구사항 연결 지도</h2>
+  <section class="graph-box">{svg_html}</section>
+
+  <h2 data-i18n="cardsHead">기능별 상세 현황</h2>
+  <section class="grid">{cards_html}</section>
+
+  <footer>Spec Flow-Forward v{__version__} · Read-only deterministic verification board</footer>
+</main>
+<div id="toast" class="toast" hidden></div>
+<script>
+const BOARD = {payload_js};
+const COPY = {{
+  ko: {{
+    title: "스펙 이어쓰기(Flow-Forward) 추적성 · 잠금 무결성 보드",
+    copyBtn: "PR · Slack 요약 복사",
+    printBtn: "PDF 저장 / 인쇄",
+    stFeatures: "스캔된 기능 폴더",
+    stLinks: "정상 연결된 참조",
+    stBroken: "깨진 링크 오류",
+    stLocked: "잠금 검증 기능",
+    stCycles: "순환 의존성",
+    graphHead: "기능 간 요구사항 연결 지도",
+    cardsHead: "기능별 상세 현황",
+    emptyGraph: "기능 간 연결 관계가 아직 없습니다.",
+    noRefs: "참조 중인 이전 요구사항 없음",
+    noFeatures: "스캔된 기능 폴더가 없습니다.",
+    copied: "마크다운 요약을 클립보드에 복사했습니다.",
+    badges: {{
+      pass: "🟢 통과 · 모든 요구사항 링크와 잠금 기록이 안전합니다",
+      warn: "🟡 주의 · 폐기·중복 참조 또는 순환 의존성을 확인하세요",
+      fail: "🔴 차단 · 깨진 요구사항 링크 또는 잠금 폴더 변경이 감지되었습니다"
+    }}
+  }},
+  en: {{
+    title: "Spec Flow-Forward Traceability & Immutability Board",
+    copyBtn: "Copy PR / Slack Summary",
+    printBtn: "Save PDF / Print",
+    stFeatures: "Features Scanned",
+    stLinks: "Linked References",
+    stBroken: "Broken Links",
+    stLocked: "Locked Features",
+    stCycles: "Dependency Cycles",
+    graphHead: "Cross-Feature Traceability Map",
+    cardsHead: "Feature-by-Feature Status",
+    emptyGraph: "No cross-feature links found yet.",
+    noRefs: "No cross-feature references in this spec.",
+    noFeatures: "No feature directories found.",
+    copied: "Copied Markdown summary to clipboard.",
+    badges: {{
+      pass: "🟢 PASS · All requirement links and locked specs are intact",
+      warn: "🟡 WARN · Retired/duplicate references or dependency cycle found",
+      fail: "🔴 FAIL · Broken requirement link or locked directory edit detected"
+    }}
+  }}
+}};
+let lang = BOARD.initialLang || "ko";
+function applyLang() {{
+  document.documentElement.lang = lang;
+  const t = COPY[lang];
+  document.querySelectorAll("[data-i18n]").forEach((el) => {{
+    const k = el.getAttribute("data-i18n");
+    if (t[k]) el.textContent = t[k];
+  }});
+  document.getElementById("verdictBadge").textContent = t.badges[BOARD.level] || BOARD.level;
+  document.getElementById("subLine").textContent =
+    (lang === "ko" ? "스펙 폴더: " : "Specs directory: ") + BOARD.specsDir;
+  document.getElementById("langBtn").textContent = lang === "ko" ? "Switch to English" : "한국어로 보기";
+}}
+document.getElementById("langBtn").addEventListener("click", () => {{
+  lang = lang === "ko" ? "en" : "ko";
+  applyLang();
+}});
+document.getElementById("copyBtn").addEventListener("click", async () => {{
+  try {{ await navigator.clipboard.writeText(BOARD.markdown); }} catch {{}}
+  const toast = document.getElementById("toast");
+  toast.textContent = COPY[lang].copied;
+  toast.hidden = false;
+  setTimeout(() => {{ toast.hidden = true; }}, 2000);
+}});
+applyLang();
+</script>
+</body>
+</html>
+"""
+
+
 # ---------------------------------------------------------------------------
 # CLI entrypoint
 # ---------------------------------------------------------------------------
@@ -1756,9 +2152,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_check.add_argument(
         "--format",
-        choices=("text", "json", "markdown"),
+        choices=("text", "json", "markdown", "html"),
         default="text",
         help="Output format (default: text).",
+    )
+    p_check.add_argument(
+        "--lang",
+        choices=("ko", "en"),
+        default="ko",
+        help="Initial language for HTML visual board output (default: ko).",
+    )
+    p_check.add_argument(
+        "--out",
+        default=None,
+        help="Optional output file path (useful with --format html or markdown).",
     )
     p_check.add_argument(
         "--fail-on-retired",
@@ -1869,6 +2276,48 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit 1 if any cross-feature dependency cycle is detected.",
     )
 
+    # report
+    p_report = subparsers.add_parser(
+        "report",
+        parents=[common],
+        help="Generate a self-contained visual HTML traceability and immutability board.",
+    )
+    p_report.add_argument(
+        "--out",
+        default="flow-forward-report.html",
+        help="Output HTML file path, or '-' for stdout (default: flow-forward-report.html).",
+    )
+    p_report.add_argument(
+        "--lang",
+        choices=("ko", "en"),
+        default="ko",
+        help="Initial language for the HTML board (default: ko).",
+    )
+    p_report.add_argument(
+        "--fail-on-retired",
+        action="store_true",
+        default=None,
+        help="Exit 1 when a reference targets a RETIRED, CANCELLED, or SUPERSEDED requirement.",
+    )
+    p_report.add_argument(
+        "--fail-on-duplicate",
+        action="store_true",
+        default=None,
+        help="Exit 1 when duplicate identical references appear in the same spec.",
+    )
+    p_report.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Fail on both retired targets and duplicate references.",
+    )
+    p_report.add_argument(
+        "--skip-immutability",
+        action="store_true",
+        default=False,
+        help="Validate cross-feature requirement links only; skip lockfile immutability checks.",
+    )
+
     return parser
 
 
@@ -1901,11 +2350,41 @@ def main(argv: Sequence[str] | None = None) -> int:
                 skip_immutability=args.skip_immutability,
             )
             if args.format == "json":
-                print(json.dumps(report, indent=2))
+                rendered = json.dumps(report, indent=2)
             elif args.format == "markdown":
-                print(format_check_markdown(report))
+                rendered = format_check_markdown(report)
+            elif args.format == "html":
+                _, graph_payload = run_graph(root, cfg, fail_on_cycle=False)
+                rendered = format_check_html(report, graph_payload, lang=args.lang)
             else:
-                print(format_check_text(report))
+                rendered = format_check_text(report)
+            if args.out and args.out != "-":
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(rendered, encoding="utf-8")
+                print(f"Wrote {args.format} report to {out_path}")
+            else:
+                print(rendered)
+            return code
+
+        if args.subcommand == "report":
+            code, report = run_check(
+                root,
+                cfg,
+                skip_immutability=args.skip_immutability,
+            )
+            _, graph_payload = run_graph(root, cfg, fail_on_cycle=False)
+            rendered = format_check_html(report, graph_payload, lang=args.lang)
+            if args.out == "-":
+                print(rendered)
+            else:
+                out_path = Path(args.out)
+                if not out_path.is_absolute():
+                    out_path = root / out_path
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(rendered, encoding="utf-8")
+                verdict = "PASS" if report["ok"] else "FAIL"
+                print(f"Spec Flow-Forward visual board ({verdict}): {out_path}")
             return code
 
         if args.subcommand == "lock":

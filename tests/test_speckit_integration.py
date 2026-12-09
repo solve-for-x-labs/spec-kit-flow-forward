@@ -29,7 +29,7 @@ class SpecKitIntegrationTests(unittest.TestCase):
 
         self.assertEqual(manifest.id, "flow-forward")
         self.assertEqual(manifest.name, "Spec Flow-Forward")
-        self.assertEqual(manifest.version, "0.1.0")
+        self.assertEqual(manifest.version, "0.2.0")
         self.assertEqual(manifest.warnings, [])
         self.assertRegex(manifest.id, r"^[a-z][a-z0-9-]*$")
         self.assertRegex(manifest.version, r"^\d+\.\d+\.\d+$")
@@ -38,7 +38,11 @@ class SpecKitIntegrationTests(unittest.TestCase):
         cmd_names = [c["name"] for c in manifest.commands]
         self.assertEqual(
             cmd_names,
-            ["speckit.flow-forward.check", "speckit.flow-forward.lock"],
+            [
+                "speckit.flow-forward.check",
+                "speckit.flow-forward.lock",
+                "speckit.flow-forward.report",
+            ],
         )
         for cmd in manifest.commands:
             self.assertTrue((REPO_ROOT / cmd["file"]).is_file(), f"Missing {cmd['file']}")
@@ -188,11 +192,16 @@ class SpecKitIntegrationTests(unittest.TestCase):
             lock_skill = (
                 project / ".github" / "skills" / "speckit-flow-forward-lock" / "SKILL.md"
             )
+            report_skill = (
+                project / ".github" / "skills" / "speckit-flow-forward-report" / "SKILL.md"
+            )
             self.assertTrue(check_skill.is_file())
             self.assertTrue(lock_skill.is_file())
+            self.assertTrue(report_skill.is_file())
 
             check_text = check_skill.read_text(encoding="utf-8")
             lock_text = lock_skill.read_text(encoding="utf-8")
+            report_text = report_skill.read_text(encoding="utf-8")
             self.assertIn(
                 ".specify/extensions/flow-forward/scripts/bash/check-links.sh check --format json",
                 check_text,
@@ -201,10 +210,16 @@ class SpecKitIntegrationTests(unittest.TestCase):
                 ".specify/extensions/flow-forward/scripts/bash/check-links.sh lock --format json",
                 lock_text,
             )
+            self.assertIn(
+                ".specify/extensions/flow-forward/scripts/bash/check-links.sh report --out flow-forward-report.html",
+                report_text,
+            )
             self.assertNotIn("__SPECKIT_COMMAND_", check_text)
             self.assertNotIn("__SPECKIT_COMMAND_", lock_text)
+            self.assertNotIn("__SPECKIT_COMMAND_", report_text)
             self.assertNotIn("{SCRIPT}", check_text)
             self.assertNotIn("{SCRIPT}", lock_text)
+            self.assertNotIn("{SCRIPT}", report_text)
 
 
 if __name__ == "__main__":

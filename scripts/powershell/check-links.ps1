@@ -41,7 +41,7 @@ if ($null -eq $PassThruArgs -or $PassThruArgs.Count -eq 0) {
     $forwardArgs = @("check")
 } else {
     $first = $PassThruArgs[0]
-    $known = @("check", "lock", "verify-immutable", "graph", "-h", "--help")
+    $known = @("check", "lock", "verify-immutable", "graph", "report", "-h", "--help")
     if ($known -contains $first) {
         $forwardArgs = $PassThruArgs
     } else {
