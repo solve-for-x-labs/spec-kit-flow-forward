@@ -847,16 +847,19 @@ class HtmlBoardAndReportTests(unittest.TestCase):
         self.assertIn("missing_requirement", out)
         self.assertIn('lang="en"', out)
 
-        # Bash wrapper forwards `report` cleanly
-        wrapper = Path(__file__).resolve().parent.parent / "scripts" / "bash" / "check-links.sh"
-        proc = subprocess.run(
-            ["bash", str(wrapper), "report", "--root", str(self.root), "--out", "-"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("<!doctype html>", proc.stdout.lower())
+        # Bash wrapper forwards `report` cleanly on POSIX hosts; PS1 wrapper registers `report`.
+        ps1_wrapper = Path(__file__).resolve().parent.parent / "scripts" / "powershell" / "check-links.ps1"
+        self.assertIn('"report"', ps1_wrapper.read_text(encoding="utf-8"))
+        if os.name != "nt":
+            wrapper = Path(__file__).resolve().parent.parent / "scripts" / "bash" / "check-links.sh"
+            proc = subprocess.run(
+                ["bash", str(wrapper), "report", "--root", str(self.root), "--out", "-"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("<!doctype html>", proc.stdout.lower())
 
 
 if __name__ == "__main__":
