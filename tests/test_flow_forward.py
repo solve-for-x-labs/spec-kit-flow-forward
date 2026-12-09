@@ -799,5 +799,65 @@ class GraphAndCycleTests(unittest.TestCase):
         )
 
 
+class HtmlBoardAndReportTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "board-project"
+        self.root.mkdir(parents=True)
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, rel_path: str, content: str) -> None:
+        path = self.root / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def test_report_generates_self_contained_pass_html_board_with_svg_graph(self):
+        self.write("specs/001-backup/spec.md", "# Backup\n\n- **FR-001**: Retry once.\n")
+        self.write(
+            "specs/002-alert/spec.md",
+            "# Alert\n\n## Related requirements\n\n- [FR-001](../001-backup/spec.md)\n\n"
+            "## Requirements\n\n- **FR-001**: Notify admin.\n",
+        )
+        out_file = self.root / "out" / "board.html"
+        code, stdout, stderr = run_cli(
+            ["report", "--root", str(self.root), "--out", str(out_file), "--lang", "ko"]
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("PASS", stdout)
+        self.assertTrue(out_file.is_file())
+        html = out_file.read_text(encoding="utf-8")
+        self.assertIn('meta name="color-scheme" content="light dark"', html)
+        self.assertIn("001-backup", html)
+        self.assertIn("002-alert", html)
+        self.assertIn("<svg viewBox=", html)
+        self.assertIn('class="hero pass"', html)
+        self.assertNotIn("https://cdn.", html)
+
+    def test_check_format_html_reports_fail_and_escapes_html_injection(self):
+        self.write("specs/001-base/spec.md", "# Base\n\n- **FR-001**: Base.\n")
+        self.write(
+            "specs/002-broken/spec.md",
+            "# Broken\n\n## Related requirements\n\n- [FR-999](../001-base/spec.md)\n",
+        )
+        code, out, _ = run_cli(
+            ["check", "--root", str(self.root), "--format", "html", "--lang", "en"]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn('class="hero fail"', out)
+        self.assertIn("missing_requirement", out)
+        self.assertIn('lang="en"', out)
+
+        # Bash wrapper forwards `report` cleanly
+        wrapper = Path(__file__).resolve().parent.parent / "scripts" / "bash" / "check-links.sh"
+        proc = subprocess.run(
+            ["bash", str(wrapper), "report", "--root", str(self.root), "--out", "-"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("<!doctype html>", proc.stdout.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

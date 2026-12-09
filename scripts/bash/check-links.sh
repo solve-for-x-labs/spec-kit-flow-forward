@@ -19,7 +19,7 @@ if [[ $# -eq 0 ]]; then
 fi
 
 case "$1" in
-  check|lock|verify-immutable|graph|-h|--help)
+  check|lock|verify-immutable|graph|report|-h|--help)
     exec "$python_bin" "$py" "$@"
     ;;
   *)
